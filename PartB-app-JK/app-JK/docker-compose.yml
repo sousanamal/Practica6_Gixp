@@ -1,0 +1,109 @@
+# docker-compose.yml - Entorn CD/CI completament local
+version: '3.8'
+
+services:
+  # Jenkins Master amb plugins pre-instal·lats
+  jenkins:
+    image: jenkins/jenkins:lts
+    container_name: jenkins-local
+    ports:
+      - "8080:8080"
+      - "50000:50000"
+    volumes:
+      - ./jenkins_home:/var/jenkins_home
+      - /var/run/docker.sock:/var/run/docker.sock     
+      - ./terraform:/terraform
+      - ./repositori-local:/repositori
+    environment:
+      - JAVA_OPTS=-Djenkins.install.runSetupWizard=false
+      - GIT_LOCAL_REPO=/repositori
+      - DOCKER_REGISTRY_URL=registry-local:5000
+    networks:
+      - local-cicd-network
+
+  # Git Server Local (opció lleugera)
+  gitea:
+    image: gitea/gitea:latest
+    container_name: gitea-local
+    ports:
+      - "3000:3000"
+      - "2222:22"
+    volumes:
+      - ./gitea_data:/data
+    environment:
+      - GITEA__server__DOMAIN=localhost
+      - GITEA__server__SSH_PORT=2222
+    networks:
+      - local-cicd-network
+
+  # Docker Registry Oficial (MÉS SENZILL I ESTABLE)
+  registry:
+    image: registry:2
+    container_name: registry-local
+    ports:
+      - "5000:5000"
+    environment:
+      REGISTRY_STORAGE_FILESYSTEM_ROOTDIRECTORY: /data
+    volumes:
+      - ./registry_data:/data
+    networks:
+      - local-cicd-network
+
+  # JFrog Artifactory OSS (Alternativa a Nexus - Més estable)
+#  artifactory:
+#    image: docker.bintray.io/jfrog/artifactory-oss:7.49.6
+#    container_name: artifactory-local
+#    ports:
+#      - "8081:8081"  # UI
+#      - "8082:8082"  # API
+#    volumes:
+#      - ./artifactory_data:/var/opt/jfrog/artifactory
+#    environment:
+#      - ARTIFACTORY_HOME=/var/opt/jfrog/artifactory
+#      - ART_BASE_URL=http://artifactory-local:8082
+#    networks:
+#      - local-cicd-network
+
+  # Entorn de Producció Simulat
+#  production:
+#    image: ubuntu:20.04
+#    container_name: production-local
+#    ports:
+#      - "8083:80"
+#    volumes:
+#      - ./production:/var/www/html
+#    networks:
+#      - local-cicd-network
+#    command: >
+#      bash -c "apt-get update && \
+#      apt-get install -y apache2 git curl && \
+#      echo 'Servidor de producció local' > /var/www/html/index.html && \
+#      apache2ctl -D FOREGROUND"
+
+  # Opcional: MinIO per a artefactes S3-like
+#  minio:
+#    image: minio/minio:latest
+#    container_name: minio-local
+#    ports:
+#      - "9000:9000"  # API
+#      - "9001:9001"  # Console
+#    environment:
+#      - MINIO_ROOT_USER=minioadmin
+#      - MINIO_ROOT_PASSWORD=minioadmin123
+#    volumes:
+#      - ./minio_data:/data
+#    command: server /data --console-address ":9001"
+#    networks:
+#      - local-cicd-network
+
+volumes:
+  jenkins_home:
+  gitea_data:
+  registry_data:
+
+networks:
+  local-cicd-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.25.0.0/16

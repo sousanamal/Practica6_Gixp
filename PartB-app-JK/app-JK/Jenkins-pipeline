@@ -1,0 +1,294 @@
+// Jenkinsfile - Pipeline amb Docker Registry local
+pipeline {
+    agent any
+    
+    environment {
+        APP_VERSION = "build-${env.BUILD_ID}-${env.BUILD_TIMESTAMP}"
+        DOCKER_REGISTRY = "localhost:5000"
+        ARTIFACTORY_URL = "http://artifactory-local:8082"
+        GIT_REPO = "http://172.25.0.1:3000/UAB/appTGJ.git"
+        TERRAFORM_DIR = "/terraform"
+        //ANSIBLE_DIR = "./ansible"
+        
+        // Credencials Jenkins
+        DOCKER_CREDS = credentials('docker-registry-creds')
+        GIT_CREDS = credentials('local-git-credentials')
+    }
+    
+//    tools {
+//        nodejs 'nodejs-latest'
+//    }
+    
+    triggers {
+        // Poll SCM cada 3 minuts
+        pollSCM('H/3 * * * *')
+        
+        // Build periòdic cada hora
+        cron('H * * * *')
+    }
+    
+    options {
+        timeout(time: 30, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '10'))
+        disableConcurrentBuilds()
+    }
+    
+    stages {
+        stage('Checkout & Setup') {
+            steps {
+                echo '📦 Clonant repositori local...'
+                sh '''
+                rm -rf ./src
+                git clone ${GIT_REPO} ./src
+                cd ./src
+                git checkout main
+                git log -1 --oneline
+                '''
+                
+                // Configurar Git globalment
+                sh 'git config --global user.email "jenkins@localhost"'
+                sh 'git config --global user.name "Jenkins CI"'
+            }
+        }
+        
+        stage('Install Dependencies') {
+            steps {
+                dir('./src') {
+                    echo '📦 Instal·lant dependències...'
+                    sh '''
+                    npm install --only=production
+                    npm audit fix || true
+                    '''
+                }
+            }
+        }
+        
+//        stage('Lint & Format') {
+//            steps {
+//                dir('./src') {
+//                    echo '🔍 Executant linting...'
+//                    sh '''
+//                    npm run lint || echo "Linting no configurat"
+//                    npm run format-check || echo "Format check no configurat"
+//                    '''
+//                }
+//            }
+//        }
+        
+//        stage('Unit Tests') {
+//            steps {
+//                dir('./src') {
+//                  echo '🧪 Executant tests unitaris...'
+//               sh '''
+//                  npm test -- --coverage
+//                  npm run test:report || echo "Report generation no configurat"
+//                  '''
+//              }
+//          }
+            
+//          post {
+//              always {
+//                  junit '**/test-results.xml'
+//                  cobertura coberturaReportFile: '**/coverage/cobertura-coverage.xml'
+//              }
+//          }
+//      }
+        
+        stage('Build Docker Image') {
+            steps {
+                echo '🐳 Construint imatge Docker...'
+                dir('./src') {
+                    sh '''
+                    docker build \
+                      --tag ${DOCKER_REGISTRY}/app:${APP_VERSION} \
+                      --tag ${DOCKER_REGISTRY}/app:latest \
+                      --build-arg NODE_ENV=production \
+                      --build-arg APP_VERSION=${APP_VERSION} \
+                      .
+                    '''
+                }
+            }
+        }
+        
+//        stage('Security Scan') {
+//            steps {
+//                echo '🔒 Escanejant seguretat...'
+//                sh '''
+//                # Escaneig amb Trivy
+//                docker run --rm \
+//                  -v /var/run/docker.sock:/var/run/docker.sock \
+//                  aquasec/trivy:latest \
+//                  image --severity HIGH,CRITICAL \
+//                  ${DOCKER_REGISTRY}/app:${APP_VERSION} || echo "Security scan completed"
+//                
+//                # Escaneig amb Docker Scout
+//                docker scout quickview ${DOCKER_REGISTRY}/app:${APP_VERSION} || true
+//                '''
+//            }
+//        }
+        
+        stage('Push to Registry') {
+            steps {
+                echo '⬆️  Pujant imatge al registry local...'
+                script {
+                    // Login al registry (opcional per a registry insegur)
+                    sh "docker login ${DOCKER_REGISTRY} -u ${DOCKER_CREDS_USR} -p ${DOCKER_CREDS_PSW} || true"
+                    
+                    // Push de les imatges
+                    sh "docker push ${DOCKER_REGISTRY}/app:${APP_VERSION}"
+                    sh "docker push ${DOCKER_REGISTRY}/app:latest"
+                    
+                    echo "✅ Imatge pujada: ${DOCKER_REGISTRY}/app:${APP_VERSION}"
+                }
+            }
+        }
+        
+//        stage('Archive to Artifactory') {
+//            steps {
+//                echo '📦 Arxivant a Artifactory...'
+//                script {
+//                    // Crear arxiu de la build
+//                    sh '''
+//                    tar -czf app-build-${APP_VERSION}.tar.gz \
+//                      -C ./src \
+//                      package.json package-lock.json \
+//                      src/ Dockerfile .dockerignore
+//                    '''
+                    
+                    // Pujar a Artifactory
+//                    sh '''
+//                    curl -u admin:password \
+//                      -X PUT \
+//                      "${ARTIFACTORY_URL}/artifactory/generic-local/app/${APP_VERSION}/app-build-${APP_VERSION}.tar.gz" \
+//                      -T app-build-${APP_VERSION}.tar.gz
+//                    '''
+//                }
+//            }
+//        }
+        
+        stage('Terraform Infrastructure') {
+            steps {
+                echo '🏗️  Provisionant infraestructura...'
+                //dir(TERRAFORM_DIR) {
+                    sh '''
+                    cd ${TERRAFORM_DIR}
+                    terraform init -upgrade
+                    terraform validate
+                    terraform plan \
+                      -var="app_version=${APP_VERSION}" \
+                      -var="docker_registry=${DOCKER_REGISTRY}" \
+                      -out=tfplan
+                    terraform apply -auto-approve tfplan
+                    '''
+                //}
+            }
+        }
+        
+//        stage('Ansible Deployment') {
+//            steps {
+//                echo '⚙️  Executant Ansible...'
+//                dir(ANSIBLE_DIR) {
+//                    sh '''
+//                    ansible-playbook -i hosts.ini deploy-v2.yml \
+//                      --extra-vars "app_version=${APP_VERSION}" \
+//                      --extra-vars "docker_registry=${DOCKER_REGISTRY}" \
+//                      --extra-vars "environment=production" \
+//                      -v
+//                    '''
+//                }
+//            }
+//        }
+        
+        stage('Integration Tests') {
+            steps {
+                echo '🔗 Executant tests d\'integració...'
+                sh '''
+                # Esperar que l'aplicació estigui preparada
+                sleep 15
+                
+                # Provar endpoints
+                curl -f http://172.25.0.1:8084/health
+                curl -f http://172.25.0.1:8084/api/status
+                curl -s http://172.25.0.1:8084/metrics | head -20
+                
+                # Provar base de dades (via API)
+                curl -f http://172.25.0.1:8084/api/health/db
+                
+                # Provar mètriques de Prometheus
+                curl -s http://172.25.0.1:9090/targets # | grep -i up
+                '''
+            }
+        }
+        
+ //       stage('Performance Test') {
+ //           steps {
+//                echo '⚡ Executant test de rendiment...'
+//                sh '''
+//                # Test simple amb Apache Bench
+//                ab -n 100 -c 10 http://localhost:8084/health 2>/dev/null | grep "Requests per second" || echo "Performance test skipped"
+//                
+//                # Test de càrrega amb hey
+//                hey -n 50 -c 5 http://localhost:8084/api/status 2>/dev/null || echo "Hey not installed"
+//                '''
+//            }
+//        }
+   }
+    
+    post {
+        always {
+            echo '🧹 Netejant recursos temporals...'
+            sh '''
+            docker system prune -f || true
+            rm -rf ./src app-build-*.tar.gz tfplan || true
+            '''
+            
+            // Arxivar logs
+            archiveArtifacts artifacts: '**/*.log', allowEmptyArchive: true
+        }
+        
+        success {
+            echo '✅ DESPLEGAMENT EXITÓS!'
+            sh '''
+            echo "========================================"
+            echo "🚀 Desplegament ${APP_VERSION} COMPLETAT"
+            echo "========================================"
+            echo "🌐 Aplicació: http://localhost:8084"
+            echo "📊 Salut: http://localhost:8084/health"
+            echo "📈 Mètriques: http://localhost:9090"
+            echo "🐳 Imatge: ${DOCKER_REGISTRY}/app:${APP_VERSION}"
+            echo "========================================"
+            '''
+            
+            // Notificació local
+            sh 'echo "$(date): Build ${BUILD_NUMBER} successful" >> /tmp/jenkins-builds.log'
+        }
+        
+        failure {
+            echo '❌ DESPLEGAMENT FALLIT!'
+            
+            // Rollback automàtic
+            dir(TERRAFORM_DIR) {
+                sh '''
+                echo "Executant rollback..."
+                terraform destroy -auto-approve || true
+                '''
+            }
+            
+            // Notificació d'error
+            sh 'echo "$(date): Build ${BUILD_NUMBER} FAILED" >> /tmp/jenkins-builds.log'
+            
+            // Recollir logs dels contenidors
+            sh '''
+            docker logs app-container-v2 --tail 50 > app-container.log 2>&1 || true
+            docker logs postgres-db --tail 20 > postgres.log 2>&1 || true
+            '''
+            
+            archiveArtifacts artifacts: '**/*.log'
+        }
+        
+        unstable {
+            echo '⚠️  Desplegament inestable (tests fallits)'
+        }
+    }
+}
+
